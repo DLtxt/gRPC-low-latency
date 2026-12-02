@@ -1,0 +1,98 @@
+# Unit tests for alerts.yml: promtool test rules alerts.test.yml (CI runs it).
+#
+# Synthetic series, so these prove the expressions and the alert text, not that the
+# proxy exports the series: that is proxy/src/telemetry/metrics.rs.
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      # A 100-minute server certificate, valid from t=0 to t=100m, that nobody renews.
+      - series: 'hsm_tls_cert_not_before_seconds{cert="server"}'
+        values: '0x120'
+      - series: 'hsm_tls_cert_not_after_seconds{cert="server"}'
+        values: '6000x120'
+      # A client CA that becomes valid only at t=10m: a clock out of step.
+      - series: 'hsm_tls_cert_not_before_seconds{cert="client_ca"}'
+        values: '600x120'
+      # A revocation list due to be re-signed at t=10m, and never re-signed.
+      - series: 'hsm_tls_crl_next_update_seconds'
+        values: '600x120'
+      # TLS files that fail to load from t=10m to t=20m.
+      - series: 'hsm_config_reload_failing{config="tls"}'
+        values: '0x10 1x10 0x10'
+      # One revoked certificate presented, at t=6m.
+      - series: 'hsm_tls_client_certs_refused_total{reason="revoked"}'
+        values: '0x5 1x30'
+
+    alert_rule_test:
+      # 30 of 100 minutes left: a renewal at a third would be on time, so no alert.
+      - eval_time: 70m
+        alertname: CertificateRenewalOverdue
+        exp_alerts: []
+      # 10 of 100 minutes left, under a fifth, for over 5 minutes.
+      - eval_time: 90m
+        alertname: CertificateRenewalOverdue
+        exp_alerts:
+          - exp_labels: {severity: warning, cert: server}
+            exp_annotations:
+              summary: "The proxy's server certificate expires in 10m 0s"
+              description: "Renewal should already have happened. Run scripts/gen-certs.sh, or in the Compose stack check that spire-agent and spiffe-helper are running."
+      # Expired: the overdue alert gives way to this one.
+      - eval_time: 105m
+        alertname: CertificateRenewalOverdue
+        exp_alerts: []
+      - eval_time: 105m
+        alertname: CertificateExpired
+        exp_alerts:
+          - exp_labels: {severity: critical, cert: server}
+            exp_annotations:
+              summary: "The proxy's server certificate has expired"
+              description: "Clients refuse an expired server certificate, and an expired client CA makes the proxy refuse every client it issued. Renew with scripts/gen-certs.sh (or check spire-agent and spiffe-helper in the Compose stack); the proxy picks the files up without a restart."
+
+      - eval_time: 5m
+        alertname: CertificateNotYetValid
+        exp_alerts:
+          - exp_labels: {severity: warning, cert: client_ca}
+            exp_annotations:
+              summary: "The proxy's client_ca certificate is not valid yet"
+              description: "Its start date is in the future, which usually means a clock is wrong on the machine that issued it or the one serving it. Clients will refuse it."
+      - eval_time: 15m
+        alertname: CertificateNotYetValid
+        exp_alerts: []
+
+      # Past nextUpdate from t=10m; the alert waits 10 minutes more.
+      - eval_time: 15m
+        alertname: RevocationListOverdue
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: RevocationListOverdue
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The proxy's certificate revocation list is past its nextUpdate"
+              description: "The proxy still uses it, so nothing is refused because of this. But a list that is not being re-signed is probably not being maintained either: run scripts/gen-certs.sh, which re-signs it."
+
+      - eval_time: 15m
+        alertname: ConfigReloadFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, config: tls}
+            exp_annotations:
+              summary: "The proxy cannot load its new tls files"
+              description: "The files on disk changed and do not load, so the proxy is still serving the previous version. Its log says why (\"could not reload\"). Fix the files; the next check, or a SIGHUP, picks them up."
+      - eval_time: 25m
+        alertname: ConfigReloadFailing
+        exp_alerts: []
+
+      - eval_time: 8m
+        alertname: RevokedCertificatePresented
+        exp_alerts:
+          - exp_labels: {severity: warning, reason: revoked}
+            exp_annotations:
+              summary: "Someone presented a revoked client certificate"
+              description: "The handshake was refused, but whoever holds that key is still trying. The proxy log names the identity and serial (\"refused a revoked client certificate\")."
+      # Ten minutes on, with nothing more presented, it clears.
+      - eval_time: 30m
+        alertname: RevokedCertificatePresented
+        exp_alerts: []

@@ -1,0 +1,85 @@
+# Certificate lifecycle alerts (M12, docs/m12-cert-lifecycle.md).
+#
+# Prometheus evaluates these and lists them at http://localhost:9090/alerts. This stack
+# has no Alertmanager, so nothing is sent anywhere; add one to page someone.
+#
+# Expiry is judged against each certificate's own lifetime rather than a fixed number of
+# days, so the same rules fit the year-long certificates scripts/gen-certs.sh issues and
+# the hour-long ones SPIRE issues in the Compose stack.
+groups:
+  - name: certificates
+    rules:
+      - alert: CertificateExpired
+        expr: hsm_tls_cert_not_after_seconds < time()
+        labels:
+          severity: critical
+        annotations:
+          summary: "The proxy's {{ $labels.cert }} certificate has expired"
+          description: >-
+            Clients refuse an expired server certificate, and an expired client CA
+            makes the proxy refuse every client it issued. Renew with
+            scripts/gen-certs.sh (or check spire-agent and spiffe-helper in the Compose
+            stack); the proxy picks the files up without a restart.
+
+      - alert: CertificateRenewalOverdue
+        # Less than a fifth of its lifetime left. Renewal happens at a third
+        # (gen-certs.sh) or a half (SPIRE), so this means renewal did not happen, or
+        # the proxy did not load it: see ConfigReloadFailing.
+        expr: >-
+          (hsm_tls_cert_not_after_seconds - time())
+            < (hsm_tls_cert_not_after_seconds - hsm_tls_cert_not_before_seconds) / 5
+          and hsm_tls_cert_not_after_seconds > time()
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The proxy's {{ $labels.cert }} certificate expires in {{ $value | humanizeDuration }}"
+          description: >-
+            Renewal should already have happened. Run scripts/gen-certs.sh, or in the
+            Compose stack check that spire-agent and spiffe-helper are running.
+
+      - alert: CertificateNotYetValid
+        expr: hsm_tls_cert_not_before_seconds > time()
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The proxy's {{ $labels.cert }} certificate is not valid yet"
+          description: >-
+            Its start date is in the future, which usually means a clock is wrong on the
+            machine that issued it or the one serving it. Clients will refuse it.
+
+      - alert: RevocationListOverdue
+        expr: hsm_tls_crl_next_update_seconds < time()
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: The proxy's certificate revocation list is past its nextUpdate
+          description: >-
+            The proxy still uses it, so nothing is refused because of this. But a list
+            that is not being re-signed is probably not being maintained either: run
+            scripts/gen-certs.sh, which re-signs it.
+
+      - alert: ConfigReloadFailing
+        expr: hsm_config_reload_failing == 1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The proxy cannot load its new {{ $labels.config }} files"
+          description: >-
+            The files on disk changed and do not load, so the proxy is still serving the
+            previous version. Its log says why ("could not reload"). Fix the files; the
+            next check, or a SIGHUP, picks them up.
+
+      - alert: RevokedCertificatePresented
+        expr: increase(hsm_tls_client_certs_refused_total{reason="revoked"}[10m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: Someone presented a revoked client certificate
+          description: >-
+            The handshake was refused, but whoever holds that key is still trying. The
+            proxy log names the identity and serial ("refused a revoked client
+            certificate").

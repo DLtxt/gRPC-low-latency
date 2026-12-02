@@ -51,6 +51,21 @@ pub const RELEASES_PENDING: &str = "hsm_releases_pending";
 // Approvals, for transfer and release keys alike, labelled by purpose.
 pub const APPROVALS_TOTAL: &str = "hsm_approvals_total";
 
+// Certificate lifecycle (M12). Validity is exported as Unix timestamps, so an alert can
+// compare the time left with the certificate's own lifetime: one rule then fits a
+// year-long OpenSSL certificate and an hour-long SPIRE one (deploy/prometheus/alerts.yml).
+pub const TLS_CERT_NOT_BEFORE: &str = "hsm_tls_cert_not_before_seconds";
+pub const TLS_CERT_NOT_AFTER: &str = "hsm_tls_cert_not_after_seconds";
+pub const TLS_CRL_NEXT_UPDATE: &str = "hsm_tls_crl_next_update_seconds";
+pub const TLS_CRL_REVOKED: &str = "hsm_tls_crl_revoked_certificates";
+pub const TLS_HANDSHAKES: &str = "hsm_tls_handshakes_total";
+pub const TLS_CLIENT_CERTS_REFUSED: &str = "hsm_tls_client_certs_refused_total";
+
+// Reloads without a restart (M12), labelled by what was reloaded: tls or authz.
+pub const CONFIG_RELOADS: &str = "hsm_config_reloads_total";
+pub const CONFIG_RELOAD_FAILING: &str = "hsm_config_reload_failing";
+pub const CONFIG_LOADED_AT: &str = "hsm_config_loaded_timestamp_seconds";
+
 /// End-to-end request latency, in seconds.
 ///
 /// Dense from 100 us to 2 ms because that range is where the acceptance criterion lives;
@@ -149,6 +164,47 @@ fn describe() {
     describe_counter!(
         APPROVALS_TOTAL,
         "Approval signatures submitted, by purpose (transfer, release), result and reason"
+    );
+    describe_gauge!(
+        TLS_CERT_NOT_BEFORE,
+        Unit::Seconds,
+        "Start of validity, as a Unix time: the server certificate (cert=server) and the \
+         latest-expiring client CA (cert=client_ca)"
+    );
+    describe_gauge!(
+        TLS_CERT_NOT_AFTER,
+        Unit::Seconds,
+        "End of validity, as a Unix time, for the same certificates"
+    );
+    describe_gauge!(
+        TLS_CRL_NEXT_UPDATE,
+        Unit::Seconds,
+        "When the revocation list is due to be replaced, as a Unix time (still used after)"
+    );
+    describe_gauge!(
+        TLS_CRL_REVOKED,
+        "Certificates on the revocation list the proxy is checking against"
+    );
+    describe_counter!(
+        TLS_HANDSHAKES,
+        "TLS handshakes by result: ok, failed (including refused certificates), timeout"
+    );
+    describe_counter!(
+        TLS_CLIENT_CERTS_REFUSED,
+        "Client certificates refused during the handshake, by reason (revoked, expired, ...)"
+    );
+    describe_counter!(
+        CONFIG_RELOADS,
+        "Reloads of changed files, by config (tls, authz) and result (ok, error)"
+    );
+    describe_gauge!(
+        CONFIG_RELOAD_FAILING,
+        "1 while the files on disk cannot be loaded and the previous version is still served"
+    );
+    describe_gauge!(
+        CONFIG_LOADED_AT,
+        Unit::Seconds,
+        "When the version being served was loaded, as a Unix time"
     );
 }
 

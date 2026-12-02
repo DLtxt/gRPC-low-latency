@@ -1,7 +1,7 @@
 //! Binding identity extraction and policy evaluation into one check.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use tonic::{Request, Status};
 
@@ -17,7 +17,10 @@ pub struct AuthzMetrics {
 
 pub struct Authorizer {
     extractor: IdentityExtractor,
-    policy: Policy,
+    /// Replaced whole when the policy file is reloaded (M12). Every request takes the
+    /// read lock for one lookup; a reload takes the write lock for one pointer swap, so
+    /// a request sees the old policy or the new one, never a mixture.
+    policy: RwLock<Arc<Policy>>,
     metrics: AuthzMetrics,
 }
 
@@ -25,7 +28,7 @@ impl Authorizer {
     pub fn new(policy: Policy) -> Self {
         Self {
             extractor: IdentityExtractor::new(),
-            policy,
+            policy: RwLock::new(Arc::new(policy)),
             metrics: AuthzMetrics::default(),
         }
     }
@@ -34,8 +37,15 @@ impl Authorizer {
         &self.metrics
     }
 
-    pub fn policy(&self) -> &Policy {
-        &self.policy
+    /// The policy in force now.
+    pub fn policy(&self) -> Arc<Policy> {
+        Arc::clone(&self.policy.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Put `policy` in force for every request from now on, returning the one it replaces.
+    pub fn replace_policy(&self, policy: Policy) -> Arc<Policy> {
+        let mut current = self.policy.write().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *current, Arc::new(policy))
     }
 
     /// Establish the caller's identity and check it against the policy.
@@ -56,7 +66,12 @@ impl Authorizer {
                 .fetch_add(1, Ordering::Relaxed);
         })?;
 
-        if self.policy.is_allowed(&identity, key_label, operation) {
+        let allowed = self
+            .policy
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_allowed(&identity, key_label, operation);
+        if allowed {
             self.metrics.allowed_total.fetch_add(1, Ordering::Relaxed);
             return Ok(identity);
         }

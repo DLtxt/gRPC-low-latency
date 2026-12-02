@@ -40,11 +40,15 @@ That brings up the proxy, Prometheus, and a provisioned Grafana dashboard with l
 request:
 
 ```bash
-grpcurl -cacert certs/ca.crt -cert certs/payments.crt -key certs/payments.key \
+grpcurl -cacert certs/spire/ca.crt -cert certs/spire/payments.crt -key certs/spire/payments.key \
   -d '{"keyLabel":"demo-ec-p256","mechanism":"SIGNATURE_MECHANISM_ECDSA_SHA256",
        "input":{"message":"aGVsbG8="}}' \
   localhost:50051 hsm.v1.HsmService/Sign
 ```
+
+The stack's certificates come from SPIRE and last an hour; while it runs, `certs/spire`
+always holds current ones. Run natively, the proxy and the demos use the longer-lived
+certificates `make certs` puts in `certs/` instead.
 
 | Command | What it does |
 |---|---|
@@ -57,7 +61,8 @@ grpcurl -cacert certs/ca.crt -cert certs/payments.crt -key certs/payments.key \
 | `make records` | What the last run beat or regressed against |
 | `make transfer-demo` | A key that signs only transfers it has checked, end to end (M10) |
 | `make release-demo` | A key that signs only software releases it has checked, end to end (M11) |
-| `make clean` | Tear down, including the token volume |
+| `make cert-lifecycle-demo` | Certificates renewed, revoked and broken under a running proxy, with no restart (M12) |
+| `make clean` | Tear down, including the token volume and SPIRE's CA |
 
 ---
 
@@ -249,6 +254,26 @@ can be demonstrated rather than described, one relays transfer approvals, and tw
 software releases: a build system that requests them, and a review console that relays
 their approvals.
 
+### Certificates that expire, renew and can be revoked
+
+A stolen client key is good for as long as its certificate is, so M12 makes certificates
+short-lived or revocable, and lets the proxy change them without a restart:
+
+- **Native runs** use a local CA (`make certs`). Certificates last a year and are
+  renewed once less than a third of that is left. `scripts/revoke-cert.sh` puts one on
+  the CA's revocation list, and the proxy refuses it from then on. With revocation on,
+  a missing or wrong list stops the proxy from starting rather than checking nothing.
+- **The Compose stack** gets its certificates from SPIRE. They last an hour and are
+  renewed at half-life, so a stolen one is good for an hour at most. SPIRE has no
+  revocation lists. To cut a workload off at once, take it out of the policy.
+- **The proxy reloads** its certificate, trust bundle, revocation list and authorization
+  policy on `SIGHUP`, and checks for changes every 30 seconds. A file that does not load
+  is refused, the previous version stays in service, and a metric and an alert say so.
+  Connections are retired after an hour, so none outlives its certificate by long.
+
+[`docs/m12-cert-lifecycle.md`](docs/m12-cert-lifecycle.md) has the design, the settings,
+and what it does not cover.
+
 ### Signing what the proxy has read
 
 `Sign` signs opaque bytes. Authorization decides *who* may use a key, but not *what*
@@ -302,9 +327,11 @@ not cover, starting with a poisoned build that the approvers also receive.
 ### Threat model
 
 **In scope.** A caller reaching the gRPC endpoint who should not use a given key; a
-caller with no valid certificate; a caller consuming more than their share of capacity; a
-misbehaving client trying to exhaust the service; a compromised caller with a valid grant
-trying to get a transfer or release key to sign anything but what its policy allows.
+caller with no valid certificate; a caller with a stolen certificate and key, which has
+been revoked or is about to expire; a caller consuming more than their share of
+capacity; a misbehaving client trying to exhaust the service; a compromised caller with
+a valid grant trying to get a transfer or release key to sign anything but what its
+policy allows.
 
 **Out of scope.** Anything with code execution on the proxy host — the token is in the
 proxy's address space, so that is game over by construction. Physical access. Compromise
@@ -327,6 +354,9 @@ services each holding PKCS#11 credentials.
   them; put authentication in front of Grafana first.
 - **PINs and certificates are generated locally** by `make env` and `make certs`, are
   gitignored, and have never been committed. The demo PINs are random per install.
+- **The proxy reads only the keys it needs.** Its certificate and key are on a
+  memory-only volume that only its user can read, and of `certs/` it sees only the
+  approvers' public keys. The local CA's key is in `.local/ca`, outside `certs/`.
 - **Private keys are generated non-extractable** on the token (`CKA_SENSITIVE=true`,
   `CKA_EXTRACTABLE=false`), which `token-check` verifies rather than assumes.
 
@@ -338,8 +368,8 @@ services each holding PKCS#11 credentials.
 proxy/          Rust: gRPC server, worker pool, cache, authz, resilience, telemetry
 baseline/       Go: direct-PKCS#11 baseline, deliberately naive
 proto/          hsm.v1 service definition
-scripts/        benchmark harness, cert generation, host stamping, result rendering
-deploy/         Prometheus config, provisioned Grafana dashboard
+scripts/        benchmark harness, cert issue and revocation, host stamping, result rendering
+deploy/         Prometheus config and alerts, provisioned Grafana dashboard, SPIRE config
 policy/         authorization, transfer and release policies
 results/        benchmark output (reference/ tracked, local/ ignored)
 docs/           per-milestone findings, including what did not work
@@ -355,6 +385,7 @@ docs/           per-milestone findings, including what did not work
 | [`docs/m0-findings.md`](docs/m0-findings.md) … [`m8`](docs/m8-findings.md) | Per-milestone results, including measurement mistakes |
 | [`docs/m10-transfer-keys.md`](docs/m10-transfer-keys.md) | Signing what the proxy has read: transfer keys, quorum approvals, and their limits |
 | [`docs/m11-release-keys.md`](docs/m11-release-keys.md) | The same pattern for software releases, and what it shares with transfer keys |
+| [`docs/m12-cert-lifecycle.md`](docs/m12-cert-lifecycle.md) | Certificates that renew, revoke and reload without a restart; SPIRE in the Compose stack |
 
 The `docs/` findings carry the measurements behind each milestone: token ceilings, the
 cost of each cryptographic primitive, how the worker pool scales with core count, and the

@@ -5,7 +5,13 @@
 SHELL := /bin/sh
 COMPOSE := docker compose
 
-.PHONY: help env up down logs clean check spike fmt lint test transfer-demo release-demo
+.PHONY: help env up down logs clean check spike fmt lint test transfer-demo release-demo \
+	cert-lifecycle-demo
+
+# The Compose stack's client-certificate helpers run as you, so that the files they keep
+# current in certs/spire are yours to read (docker-compose.yml).
+HOST_UID ?= $(shell id -u)
+export HOST_UID
 
 help: ## Show this help
 	@grep -hE '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -23,18 +29,24 @@ transfer-demo: env certs ## M10: a key that signs only transfers it has checked,
 release-demo: env certs ## M11: a key that signs only software releases it has checked, end to end
 	@./scripts/release-demo.sh
 
+cert-lifecycle-demo: env ## M12: certificates renewed, revoked and broken under a running proxy
+	@./scripts/cert-lifecycle-demo.sh
+
 up: env certs ## Provision the token and start the full stack (detached)
+	@mkdir -p certs/spire
 	@$(COMPOSE) up --build -d
 	@echo
 	@echo "  stack is up."
 	@echo "    Grafana:     http://localhost:$${GRAFANA_PORT:-3000}   (dashboard is pre-loaded)"
 	@echo "    Prometheus:  http://localhost:$${PROMETHEUS_PORT:-9090}"
-	@echo "    gRPC:        localhost:$${PROXY_PORT:-50051}  (mTLS; client certs in ./certs)"
+	@echo "    gRPC:        localhost:$${PROXY_PORT:-50051}  (mTLS; client certs in ./certs/spire,"
+	@echo "                 issued by SPIRE for an hour and renewed while the stack runs)"
 	@echo
 	@echo "    make logs    follow the proxy"
 	@echo "    make down    stop"
 
 up-fg: env certs ## Same, but stay attached to the logs
+	@mkdir -p certs/spire
 	$(COMPOSE) up --build
 
 down: ## Stop containers, keep the token volume

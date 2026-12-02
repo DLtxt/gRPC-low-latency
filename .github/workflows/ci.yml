@@ -88,6 +88,31 @@ jobs:
         working-directory: proxy
         run: cargo deny --all-features check
 
+  deploy:
+    name: Deploy config
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compose file
+        # Without interpolation, so no PINs are needed to check it.
+        run: docker compose config --no-interpolate --quiet
+
+      - name: Alert rules
+        # The rules load, and fire when they should and not before
+        # (deploy/prometheus/alerts.test.yml).
+        run: |
+          docker run --rm --entrypoint promtool -v "${PWD}/deploy/prometheus:/etc/prometheus:ro" \
+            -w /etc/prometheus prom/prometheus:latest check config prometheus.yml
+          docker run --rm --entrypoint promtool -v "${PWD}/deploy/prometheus:/etc/prometheus:ro" \
+            -w /etc/prometheus prom/prometheus:latest test rules alerts.test.yml
+
+      - name: SPIRE server config
+        run: |
+          docker run --rm --entrypoint /opt/spire/bin/spire-server \
+            -v "${PWD}/deploy/spire:/etc/spire:ro" ghcr.io/spiffe/spire-server:1.16.0 \
+            validate -config /etc/spire/server.conf
+
   secrets:
     name: No committed secrets
     runs-on: ubuntu-24.04
@@ -236,3 +261,13 @@ jobs:
         run: |
           export PKCS11_MODULE=/usr/lib/softhsm/libsofthsm2.so
           ./scripts/release-demo.sh
+
+      - name: Certificate lifecycle smoke
+        # M12 under one running proxy, never restarted: every certificate renewed and
+        # served from the next connection, a revoked certificate refused while its
+        # replacement and everyone else carry on, a broken key refused while the old
+        # one keeps serving, and a workload cut off -- and a contradicting policy
+        # refused -- through a policy reload.
+        run: |
+          export PKCS11_MODULE=/usr/lib/softhsm/libsofthsm2.so
+          ./scripts/cert-lifecycle-demo.sh

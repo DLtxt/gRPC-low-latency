@@ -141,6 +141,13 @@ impl Policy {
         self.grants.len()
     }
 
+    /// Every identity the policy names, sorted.
+    pub fn identities(&self) -> Vec<&str> {
+        let mut identities: Vec<&str> = self.grants.keys().map(String::as_str).collect();
+        identities.sort_unstable();
+        identities
+    }
+
     pub fn grant_count(&self) -> usize {
         self.grants
             .values()

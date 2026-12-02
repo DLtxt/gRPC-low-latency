@@ -41,7 +41,7 @@ tonic-reflection = "0.14"
 prost = "0.14"
 
 # Runtime
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "net", "time"] }
 
 # Public-key encoding: PKCS#11 hands back raw EC points and RSA moduli, but callers
 # want DER SubjectPublicKeyInfo. These also provide the in-process verify path in M5.
@@ -57,7 +57,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 thiserror = "2"
 flume = "0.12.0"
-x509-parser = "0.18"
+# "verify" checks a revocation list's signature when it is loaded (M12). It uses ring,
+# which is already here.
+x509-parser = { version = "0.18", features = ["verify"] }
 toml = "0.9"
 serde = { version = "1", features = ["derive"] }
 moka = { version = "0.12.16", features = ["future", "sync"] }
@@ -69,6 +71,11 @@ metrics = "0.24.6"
 metrics-exporter-prometheus = "0.18.3"
 axum = "0.8.9"
 rustls = { version = "0.23.44", default-features = false, features = ["ring"] }
+# The proxy accepts TLS connections itself so it can swap certificates and check
+# revocation (M12). Both are already in the tree through tonic; tokio-rustls must stay on
+# tonic's version, since tonic reads client certificates from its TlsStream type.
+tokio-rustls = { version = "0.26.1", default-features = false }
+tokio-stream = { version = "0.1", default-features = false }
 
 [build-dependencies]
 tonic-prost-build = "0.14"
@@ -83,3 +90,4 @@ codegen-units = 1
 
 [dev-dependencies]
 proptest = "1.9.0"
+tokio = { version = "1", features = ["io-util"] }

@@ -84,7 +84,7 @@ cd proxy && cargo fmt --check && cargo clippy --all-targets -- -D warnings && ca
 cd baseline && go vet ./... && go test ./...
 ```
 
-CI runs these plus `cargo-deny`, `gitleaks`, and four smoke tests. One drives 1,000
+CI runs these plus `cargo-deny`, `gitleaks`, and five smoke tests. One drives 1,000
 requests through the real gRPC stack. One asserts that an under-privileged identity is
 *denied*. Two run `scripts/transfer-demo.sh` and `scripts/release-demo.sh`, which assert
 every transfer-key and release-key refusal as well as the approvals. The refusals are
@@ -93,9 +93,18 @@ silently failing open. Run both demos locally after touching anything under
 `proxy/src/transfer/`, `proxy/src/release/`, `proxy/src/approval.rs`, or the policies:
 the approval code is shared, so a change for one purpose can break the other.
 
-Approver private keys live in `.local/approvers/`, never in `certs/`. `certs/` is
-mounted into the proxy container, and an approval key the proxy can read is not an
-independent approval.
+The fifth runs `scripts/cert-lifecycle-demo.sh`: certificates renewed and revoked, a
+broken key file and a contradicting policy refused, all under one proxy that is never
+restarted. Run it after touching `proxy/src/tls/`, `proxy/src/reload.rs`, or the
+certificate scripts (`gen-certs.sh`, `revoke-cert.sh`, `lib-pki.sh`). CI also checks the
+deployment files: the Compose file, the SPIRE server config, and the alert rules against
+`deploy/prometheus/alerts.test.yml`, which needs updating when an alert's text changes.
+
+The CA's private key and its database live in `.local/ca/`, and approver private keys in
+`.local/approvers/`, never in `certs/`. Anything that can read the CA key can mint any
+identity, and an approval key the proxy can read is not an independent approval. The
+Compose stack mounts only `certs/approvers/` into the proxy, which needs nothing else from
+`certs/`.
 
 Never commit `certs/`, `.env`, or anything under `.local/`. All three are gitignored, and
 CI fails on tracked key material.

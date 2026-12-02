@@ -11,9 +11,14 @@
 #
 # Run from the load-generator host against a proxy on another machine. Sampling the
 # proxy's RSS requires SSH access to it, which is why SERVER_SSH is separate from TARGET.
+#
+# Expect a reconnect per connection every MAX_CONNECTION_AGE_SECS (an hour by default,
+# half that in the Compose stack): the proxy retires connections so that each one
+# re-authenticates. A latency blip at that period is the reconnect, not drift.
 set -euo pipefail
 
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. ./scripts/lib-common.sh
 
 TARGET="${TARGET:?TARGET must be set, e.g. TARGET=10.0.1.5:50051}"
 RATE="${RATE:-16000}"
@@ -31,6 +36,13 @@ LABEL="${LABEL:-soak}"
 TLS="${TLS:-off}"
 CLIENT_IDENTITY="${CLIENT_IDENTITY:-payments}"
 SERVER_NAME="${SERVER_NAME:-localhost}"
+# certs/spire for the Compose stack's proxy, which trusts only SPIRE's certificates.
+CERT_DIR="${CERT_DIR:-certs}"
+
+if [ "${TLS}" = "on" ]; then
+    # The whole run, and five minutes' grace for the last connections to close.
+    require_cert_valid_for "${CERT_DIR}/${CLIENT_IDENTITY}.crt" $(( DURATION_MIN * 60 + 300 ))
+fi
 
 HOST_KIND="$(./scripts/host-info.sh | awk -F'"' '/host_kind/{print $4}')"
 OUT_DIR="results/${HOST_KIND}"
@@ -86,9 +98,9 @@ SAMPLER_PID=$!
 trap 'kill "${SAMPLER_PID}" 2>/dev/null || true' EXIT
 
 if [ "${TLS}" = "on" ]; then
-    GHZ_TRANSPORT=(--cacert certs/ca.crt
-                   --cert "certs/${CLIENT_IDENTITY}.crt"
-                   --key "certs/${CLIENT_IDENTITY}.key"
+    GHZ_TRANSPORT=(--cacert "${CERT_DIR}/ca.crt"
+                   --cert "${CERT_DIR}/${CLIENT_IDENTITY}.crt"
+                   --key "${CERT_DIR}/${CLIENT_IDENTITY}.key"
                    --cname "${SERVER_NAME}")
 else
     GHZ_TRANSPORT=(--insecure)

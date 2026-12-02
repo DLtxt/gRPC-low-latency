@@ -27,6 +27,7 @@
 set -euo pipefail
 
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+. ./scripts/lib-common.sh
 
 TARGET="${TARGET:?TARGET must be set, e.g. TARGET=10.0.1.5:50051}"
 KEY="${KEY:-demo-ec-p256}"
@@ -40,8 +41,15 @@ LABEL="${LABEL:-overload}"
 TLS="${TLS:-off}"
 CLIENT_IDENTITY="${CLIENT_IDENTITY:-payments}"
 SERVER_NAME="${SERVER_NAME:-localhost}"
+# certs/spire for the Compose stack's proxy, which trusts only SPIRE's certificates.
+CERT_DIR="${CERT_DIR:-certs}"
 
 command -v ghz >/dev/null || { echo "ghz not found" >&2; exit 1; }
+if [ "${TLS}" = "on" ]; then
+    # Every rate for DURATION seconds, and five minutes' grace.
+    RATE_COUNT="$(printf '%s\n' ${RATES} | wc -l)"
+    require_cert_valid_for "${CERT_DIR}/${CLIENT_IDENTITY}.crt" $(( RATE_COUNT * DURATION + 300 ))
+fi
 
 HOST_JSON="$(./scripts/host-info.sh)"
 HOST_KIND="$(printf '%s' "${HOST_JSON}" | awk -F'"' '/host_kind/{print $4}')"
@@ -59,9 +67,9 @@ echo "target:  ${TARGET}  (load generator is on this host, proxy is not)"
 echo "budget:  p99 < ${BUDGET_MS} ms for accepted requests"
 if [ "${TLS}" = "on" ]; then
     echo "tls:     mTLS as ${CLIENT_IDENTITY}"
-    GHZ_TRANSPORT=(--cacert certs/ca.crt
-                   --cert "certs/${CLIENT_IDENTITY}.crt"
-                   --key "certs/${CLIENT_IDENTITY}.key"
+    GHZ_TRANSPORT=(--cacert "${CERT_DIR}/ca.crt"
+                   --cert "${CERT_DIR}/${CLIENT_IDENTITY}.crt"
+                   --key "${CERT_DIR}/${CLIENT_IDENTITY}.key"
                    --cname "${SERVER_NAME}")
 else
     echo "tls:     off -- mTLS, authorization and rate limiting are not in the path"
