@@ -30,3 +30,6 @@
 # proptest records failing cases here. Real findings should be committed; the ones
 # generated so far came from a bug in the test harness itself, not the product.
 proxy/tests/*.proptest-regressions
+
+# The project plan is kept locally, not published.
+/plan.md
